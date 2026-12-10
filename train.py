@@ -1,0 +1,181 @@
+"""Config-driven, resumable trainer. Override any field: python train.py --d=384 --layers=12 --out=runs/big"""
+import argparse, hashlib, json, math, os, queue, threading, time
+from dataclasses import dataclass, fields, asdict
+import numpy as np
+import torch
+import torch.nn.functional as F
+from model import ChessNet
+
+
+@dataclass
+class Config:
+    data: str = "data"
+    out: str = "runs/d256_l8"
+    d: int = 256
+    layers: int = 8
+    heads: int = 8
+    batch: int = 512
+    steps: int = 50_000
+    lr: float = 6e-4
+    wd: float = 0.01
+    warmup: int = 500
+    value_w: float = 1.0
+    n_val: int = 20_000
+    eval_every: int = 1000
+    ckpt_every: int = 1000
+    compile: int = 0
+    seed: int = 0
+
+
+def parse():
+    ap = argparse.ArgumentParser()
+    for f in fields(Config):
+        ap.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
+    return Config(**vars(ap.parse_args()))
+
+
+def prefetch(arrs, n_train, batch, start, seed):
+    q = queue.Queue(maxsize=8)
+
+    def work():
+        s = start
+        while True:
+            idx = np.sort(np.random.default_rng(seed * 1_000_003 + s).integers(0, n_train, batch))
+            q.put(tuple(torch.from_numpy(np.ascontiguousarray(a[idx])) for a in arrs))
+            s += 1
+
+    threading.Thread(target=work, daemon=True).start()
+    return q
+
+
+def main():
+    cfg = parse()
+    if cfg.n_val <= 0:
+        raise ValueError("--n_val must be positive")
+    if cfg.batch <= 0 or cfg.steps < 0 or cfg.warmup < 0:
+        raise ValueError("--batch and --warmup must be positive/non-negative and --steps must be non-negative")
+    np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(cfg.seed)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    os.makedirs(cfg.out, exist_ok=True)
+    arrs = [np.load(f"{cfg.data}/{n}.npy", mmap_mode="r") for n in ("tokens", "glob", "policy", "value")]
+    lengths = [len(a) for a in arrs]
+    if len(set(lengths)) != 1:
+        raise ValueError(f"Array lengths differ: {dict(zip(('tokens', 'glob', 'policy', 'value'), lengths))}")
+    n_train = len(arrs[0]) - cfg.n_val
+    if n_train <= 0:
+        raise ValueError(
+            f"Not enough positions ({len(arrs[0])}) for n_val={cfg.n_val}; "
+            "use a smaller --n_val or prepare more data"
+        )
+    val = [torch.from_numpy(np.array(a[n_train:], copy=True)) for a in arrs]
+
+    manifest = None
+    manifest_path = f"{cfg.data}/manifest.json"
+    if os.path.exists(manifest_path):
+        with open(manifest_path) as f:
+            manifest = json.load(f)
+        for name, expected in manifest.get("hashes", {}).items():
+            path = f"{cfg.data}/{name}"
+            if not os.path.exists(path):
+                raise ValueError(f"Manifest references missing data file: {path}")
+            digest = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError(
+                    f"Data file failed manifest checksum: {path}. "
+                    "Re-run prepare_data.py or use the matching manifest."
+                )
+
+    raw = ChessNet(cfg.d, cfg.layers, cfg.heads).to(dev)
+    print(f"params: {sum(p.numel() for p in raw.parameters())/1e6:.2f}M  device: {dev}")
+    opt = torch.optim.AdamW(raw.parameters(), lr=cfg.lr, weight_decay=cfg.wd, betas=(0.9, 0.95))
+    step, ck = 0, f"{cfg.out}/last.pt"
+    if os.path.exists(ck):
+        sd = torch.load(ck, map_location=dev, weights_only=True)
+        old_cfg = sd.get("cfg", {})
+        incompatible = {
+            key: (old_cfg.get(key), getattr(cfg, key))
+            for key in ("d", "layers", "heads")
+            if key in old_cfg and old_cfg[key] != getattr(cfg, key)
+        }
+        if incompatible:
+            raise ValueError(
+                f"Checkpoint architecture does not match current arguments: {incompatible}"
+            )
+        old_manifest = sd.get("data_manifest")
+        if manifest is not None and old_manifest is not None and old_manifest != manifest:
+            raise ValueError(
+                "Checkpoint was trained on different data. "
+                "Use a matching --data directory or a new --out directory."
+            )
+        raw.load_state_dict(sd["model"]); opt.load_state_dict(sd["opt"]); step = sd["step"]
+        print("resumed from step", step)
+    model = torch.compile(raw) if cfg.compile else raw
+
+    def lr_at(s):
+        if s < cfg.warmup:
+            return cfg.lr * (s + 1) / cfg.warmup
+        p = (s - cfg.warmup) / max(1, cfg.steps - cfg.warmup)
+        return cfg.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * p)))
+
+    def save(path):
+        torch.save({
+            "model": raw.state_dict(),
+            "opt": opt.state_dict(),
+            "step": step,
+            "cfg": asdict(cfg),
+            "data_manifest": manifest,
+        }, path + ".tmp")
+        os.replace(path + ".tmp", path)
+
+    @torch.no_grad()
+    def evaluate():
+        raw.eval()
+        tot = {"p_loss": 0., "top1": 0., "v_loss": 0.}
+        n = len(val[0])
+        for i in range(0, n, 1024):
+            t, g, p, v = (x[i:i + 1024].to(dev) for x in val)
+            with torch.autocast(dev, dtype=torch.bfloat16):
+                lg, vl = raw(t, g)
+            b = len(t)
+            tot["p_loss"] += F.cross_entropy(lg.float(), p.long(), reduction="sum").item()
+            tot["top1"] += (lg.argmax(-1) == p.long()).sum().item()
+            tot["v_loss"] += F.binary_cross_entropy_with_logits(vl.float(), v, reduction="sum").item()
+        raw.train()
+        return {k: x / n for k, x in tot.items()}
+
+    q = prefetch(arrs, n_train, cfg.batch, step, cfg.seed)
+    log = open(f"{cfg.out}/log.csv", "a")
+    t0 = time.time()
+    while step < cfg.steps:
+        for gp in opt.param_groups:
+            gp["lr"] = lr_at(step)
+        t, g, p, v = (x.to(dev, non_blocking=True) for x in q.get())
+        with torch.autocast(dev, dtype=torch.bfloat16):
+            lg, vl = model(t, g)
+        lp = F.cross_entropy(lg.float(), p.long())
+        lv = F.binary_cross_entropy_with_logits(vl.float(), v)
+        loss = lp + cfg.value_w * lv
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(raw.parameters(), 1.0)
+        opt.step()
+        step += 1
+        if step % 100 == 0:
+            print(f"step {step} p_loss {lp.item():.3f} v_loss {lv.item():.3f} {time.time()-t0:.0f}s", flush=True)
+        if step % cfg.eval_every == 0 or step == cfg.steps:
+            m = evaluate()
+            print("VAL", step, {k: round(x, 4) for k, x in m.items()}, flush=True)
+            log.write(f"{step},{m['p_loss']},{m['top1']},{m['v_loss']}\n"); log.flush()
+        if step % cfg.ckpt_every == 0 or step == cfg.steps:
+            save(ck)
+    save(f"{cfg.out}/final.pt")
+
+
+if __name__ == "__main__":
+    main()

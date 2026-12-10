@@ -1,0 +1,17 @@
+[project]
+name = "leelo"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "datasets>=5.2.0",
+    "fastapi>=0.166.0",
+    "huggingface-hub>=2.6.0",
+    "numpy>=2.5.5",
+    "pytest>=9.2.0",
+    "python-chess>=1.999",
+    "torch>=2.15.0",
+    "uvicorn>=0.56.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
