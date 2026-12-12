@@ -1,8 +1,9 @@
 """Searchless strength test: net plays argmax-legal-move vs Stockfish (UCI_Elo limited).
 Usage: uv run play.py runs/d256_l8/last.pt --elo 1500 --games 20
-Needs: apt-get install -y stockfish   (binary at /usr/games/stockfish)
+Stockfish can be installed from PATH, /usr/games/stockfish, or tools/stockfish/.
 """
 import argparse, math, shutil
+from pathlib import Path
 import chess, chess.engine
 import torch
 from encoding import encode_board, move_index
@@ -29,6 +30,7 @@ def main():
     ap.add_argument("ckpt"); ap.add_argument("--elo", type=int, default=1500)
     ap.add_argument("--games", type=int, default=20); ap.add_argument("--max_plies", type=int, default=300)
     ap.add_argument("--sf_time", type=float, default=0.05)
+    ap.add_argument("--stockfish", help="Path to Stockfish executable")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--openings", help="Optional text file containing one FEN per line")
     a = ap.parse_args()
@@ -46,9 +48,15 @@ def main():
     model = ChessNet(c["d"], c["layers"], c["heads"]).to(dev)
     model.load_state_dict(sd["model"]); model.eval()
 
-    stockfish = shutil.which("stockfish") or (
-        "/usr/games/stockfish" if shutil.which("/usr/games/stockfish") else None
+    bundled_stockfish = (
+        Path(__file__).resolve().parent
+        / "tools/stockfish/stockfish/stockfish-linux-x86-64-universal"
     )
+    stockfish = a.stockfish or shutil.which("stockfish")
+    if stockfish is None and bundled_stockfish.is_file():
+        stockfish = str(bundled_stockfish)
+    if stockfish is None and shutil.which("/usr/games/stockfish"):
+        stockfish = "/usr/games/stockfish"
     if stockfish is None:
         ap.error("Stockfish not found; install it (apt-get install stockfish) or add it to PATH")
 

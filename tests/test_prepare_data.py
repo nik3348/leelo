@@ -31,6 +31,29 @@ def test_row_targets_encodes_valid_white_evaluation():
     assert target[5] is True
 
 
+def test_resolve_eval_perspective_matches_output_transform():
+    values = np.array([0.8, 0.8], dtype=np.float32)
+    white_to_move = np.array([True, False])
+
+    white, convert = prepare_data.resolve_eval_perspective("white", 0.4, 0.2)
+    assert white == "white"
+    np.testing.assert_array_equal(
+        prepare_data.convert_eval_values(values, white_to_move, convert), values
+    )
+
+    side_to_move, convert = prepare_data.resolve_eval_perspective("side-to-move", 0.4, 0.2)
+    assert side_to_move == "side-to-move"
+    np.testing.assert_allclose(
+        prepare_data.convert_eval_values(values, white_to_move, convert), [0.8, 0.2]
+    )
+
+    assert prepare_data.resolve_eval_perspective("auto", 0.4, 0.2) == ("white", False)
+    assert prepare_data.resolve_eval_perspective("auto", 0.2, 0.4) == (
+        "side-to-move",
+        False,
+    )
+
+
 def test_main_shuffles_stream_and_records_resolved_revision(tmp_path, monkeypatch):
     board = chess.Board()
     boards = [board.copy()]
@@ -79,6 +102,7 @@ def test_main_shuffles_stream_and_records_resolved_revision(tmp_path, monkeypatc
     assert manifest["seed"] == 17
     assert manifest["shuffle_buffer"] == 8
     assert manifest["positions"] == 3
+    assert manifest["eval_perspective_requested"] == "side-to-move"
     assert np.load(tmp_path / "tokens.npy").shape == (3, 64)
     assert np.load(tmp_path / "value.npy").shape == (3,)
     assert not list(tmp_path.glob(".prepare-*"))

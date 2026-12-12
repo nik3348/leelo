@@ -77,6 +77,19 @@ def correlation(x, y):
     return float(cov / np.sqrt(var_x * var_y)) if var_x > 0 and var_y > 0 else 0.0
 
 
+def resolve_eval_perspective(requested, correlation_white, correlation_side_to_move):
+    if requested == "auto":
+        inferred = "white" if correlation_white > correlation_side_to_move else "side-to-move"
+        return inferred, False
+    return requested, requested == "side-to-move"
+
+
+def convert_eval_values(values, white_to_move, convert_to_side_to_move):
+    if convert_to_side_to_move:
+        return np.where(white_to_move, values, 1 - values)
+    return values
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
@@ -93,7 +106,7 @@ def main():
     ap.add_argument("--revision", default="main", help="Dataset branch, tag, or commit")
     ap.add_argument("--min_depth", type=int, default=20)
     ap.add_argument("--eval_perspective", choices=("auto", "white", "side-to-move"),
-                    default="white")
+                    default="side-to-move")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--shuffle_buffer", type=int, default=25_000)
     a = ap.parse_args()
@@ -182,12 +195,9 @@ def main():
         material_stm = np.where(white_to_move[:count], material[:count], -material[:count])
         c_white = correlation(white_logit, material[:count])
         c_stm = correlation(white_logit, material_stm)
-        if a.eval_perspective == "auto":
-            white_persp = c_white > c_stm
-            perspective = "white" if white_persp else "side-to-move"
-        else:
-            white_persp = a.eval_perspective == "white"
-            perspective = a.eval_perspective
+        perspective, convert_to_side_to_move = resolve_eval_perspective(
+            a.eval_perspective, c_white, c_stm
+        )
         print(
             f"eval perspective={perspective}; material correlation "
             f"white={c_white:.3f}, side-to-move={c_stm:.3f}",
@@ -219,8 +229,8 @@ def main():
             final_arrays["policy.npy"][start:end] = raw_policy[start:end]
             values = raw_value[start:end]
             turns = white_to_move[start:end]
-            final_arrays["value.npy"][start:end] = (
-                np.where(turns, values, 1 - values) if white_persp else values
+            final_arrays["value.npy"][start:end] = convert_eval_values(
+                values, turns, convert_to_side_to_move
             )
         for array in final_arrays.values():
             array.flush()

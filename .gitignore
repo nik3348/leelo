@@ -6,3 +6,4 @@ data/
 runs/
 dashboard/node_modules/
 dashboard/dist/
+/tools/stockfish/

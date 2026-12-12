@@ -1,9 +1,11 @@
 """Config-driven, resumable trainer. Override any field: python train.py --d=384 --layers=12 --out=runs/big"""
 import argparse, hashlib, json, math, os, queue, threading, time
 from dataclasses import dataclass, fields, asdict
+import chess
 import numpy as np
 import torch
 import torch.nn.functional as F
+from encoding import move_index
 from model import ChessNet
 
 
@@ -25,6 +27,72 @@ class Config:
     ckpt_every: int = 1000
     compile: int = 0
     seed: int = 0
+
+
+def legal_action_mask(tokens, glob):
+    board = chess.Board(None)
+    for square, encoded_piece in enumerate(tokens):
+        token = int(encoded_piece)
+        if token == 0:
+            continue
+        if token > 12:
+            raise ValueError(f"Invalid encoded piece token: {token}")
+        color = token <= 6
+        piece_type = token if color else token - 6
+        board.set_piece_at(square, chess.Piece(piece_type, color))
+
+    board.castling_rights = 0
+    for index, square in enumerate((chess.H1, chess.A1, chess.H8, chess.A8)):
+        if int(glob[index]):
+            board.castling_rights |= chess.BB_SQUARES[square]
+    ep_files = np.flatnonzero(np.asarray(glob)[4:12])
+    if len(ep_files) > 1:
+        raise ValueError("Encoded position has multiple en-passant files")
+    if len(ep_files) == 1:
+        board.ep_square = chess.square(int(ep_files[0]), 5)
+
+    mask = np.zeros(4096, dtype=np.bool_)
+    for move in board.legal_moves:
+        if move.promotion and move.promotion != chess.QUEEN:
+            continue
+        mask[move_index(move, False)] = True
+    if not mask.any():
+        raise ValueError("Encoded position has no legal policy moves")
+    return mask
+
+
+def legal_policy_metrics(logits, targets, legal_masks):
+    if not legal_masks.gather(1, targets.long().unsqueeze(1)).all().item():
+        raise ValueError("Validation policy target is not a legal action")
+    legal_logits = logits.float().masked_fill(~legal_masks, -torch.inf)
+    loss = F.cross_entropy(legal_logits, targets.long(), reduction="sum").item()
+    top1 = (legal_logits.argmax(-1) == targets.long()).sum().item()
+    return loss, top1
+
+
+def checkpoint_best_loss(sd, cfg):
+    if sd.get("best_value_w") != cfg.value_w:
+        return math.inf
+    return sd.get("best_val_loss", math.inf)
+
+
+def validate_checkpoint(sd, cfg, manifest):
+    old_cfg = sd.get("cfg", {})
+    incompatible = {
+        key: (old_cfg.get(key), getattr(cfg, key))
+        for key in ("d", "layers", "heads")
+        if key in old_cfg and old_cfg[key] != getattr(cfg, key)
+    }
+    if incompatible:
+        raise ValueError(
+            f"Checkpoint architecture does not match current arguments: {incompatible}"
+        )
+    old_manifest = sd.get("data_manifest")
+    if manifest is not None and old_manifest is not None and old_manifest != manifest:
+        raise ValueError(
+            "Checkpoint was trained on different data. "
+            "Use a matching --data directory or a new --out directory."
+        )
 
 
 def parse():
@@ -95,26 +163,18 @@ def main():
     print(f"params: {sum(p.numel() for p in raw.parameters())/1e6:.2f}M  device: {dev}")
     opt = torch.optim.AdamW(raw.parameters(), lr=cfg.lr, weight_decay=cfg.wd, betas=(0.9, 0.95))
     step, ck = 0, f"{cfg.out}/last.pt"
+    best_ck = f"{cfg.out}/best.pt"
+    best_val_loss = math.inf
     if os.path.exists(ck):
         sd = torch.load(ck, map_location=dev, weights_only=True)
-        old_cfg = sd.get("cfg", {})
-        incompatible = {
-            key: (old_cfg.get(key), getattr(cfg, key))
-            for key in ("d", "layers", "heads")
-            if key in old_cfg and old_cfg[key] != getattr(cfg, key)
-        }
-        if incompatible:
-            raise ValueError(
-                f"Checkpoint architecture does not match current arguments: {incompatible}"
-            )
-        old_manifest = sd.get("data_manifest")
-        if manifest is not None and old_manifest is not None and old_manifest != manifest:
-            raise ValueError(
-                "Checkpoint was trained on different data. "
-                "Use a matching --data directory or a new --out directory."
-            )
+        validate_checkpoint(sd, cfg, manifest)
         raw.load_state_dict(sd["model"]); opt.load_state_dict(sd["opt"]); step = sd["step"]
+        best_val_loss = checkpoint_best_loss(sd, cfg)
         print("resumed from step", step)
+    if os.path.exists(best_ck):
+        best_sd = torch.load(best_ck, map_location=dev, weights_only=True)
+        validate_checkpoint(best_sd, cfg, manifest)
+        best_val_loss = min(best_val_loss, checkpoint_best_loss(best_sd, cfg))
     model = torch.compile(raw) if cfg.compile else raw
 
     def lr_at(s):
@@ -130,14 +190,27 @@ def main():
             "step": step,
             "cfg": asdict(cfg),
             "data_manifest": manifest,
+            "best_val_loss": best_val_loss,
+            "best_value_w": cfg.value_w,
         }, path + ".tmp")
         os.replace(path + ".tmp", path)
 
+    legal_val_masks = None
+
     @torch.no_grad()
     def evaluate():
+        nonlocal legal_val_masks
         raw.eval()
-        tot = {"p_loss": 0., "top1": 0., "v_loss": 0.}
+        tot = {
+            "p_loss": 0., "top1": 0., "v_loss": 0.,
+            "legal_p_loss": 0., "legal_top1": 0.,
+        }
         n = len(val[0])
+        if legal_val_masks is None:
+            legal_val_masks = torch.from_numpy(np.stack([
+                legal_action_mask(t.numpy(), g.numpy())
+                for t, g in zip(val[0], val[1])
+            ]))
         for i in range(0, n, 1024):
             t, g, p, v = (x[i:i + 1024].to(dev) for x in val)
             with torch.autocast(dev, dtype=torch.bfloat16):
@@ -146,6 +219,11 @@ def main():
             tot["p_loss"] += F.cross_entropy(lg.float(), p.long(), reduction="sum").item()
             tot["top1"] += (lg.argmax(-1) == p.long()).sum().item()
             tot["v_loss"] += F.binary_cross_entropy_with_logits(vl.float(), v, reduction="sum").item()
+            legal_loss, legal_top1 = legal_policy_metrics(
+                lg, p, legal_val_masks[i:i + b].to(dev)
+            )
+            tot["legal_p_loss"] += legal_loss
+            tot["legal_top1"] += legal_top1
         raw.train()
         return {k: x / n for k, x in tot.items()}
 
@@ -170,8 +248,15 @@ def main():
             print(f"step {step} p_loss {lp.item():.3f} v_loss {lv.item():.3f} {time.time()-t0:.0f}s", flush=True)
         if step % cfg.eval_every == 0 or step == cfg.steps:
             m = evaluate()
+            m["val_loss"] = m["p_loss"] + cfg.value_w * m["v_loss"]
             print("VAL", step, {k: round(x, 4) for k, x in m.items()}, flush=True)
-            log.write(f"{step},{m['p_loss']},{m['top1']},{m['v_loss']}\n"); log.flush()
+            log.write(
+                f"{step},{m['p_loss']},{m['top1']},{m['v_loss']},"
+                f"{m['legal_p_loss']},{m['legal_top1']},{m['val_loss']}\n"
+            ); log.flush()
+            if m["val_loss"] < best_val_loss:
+                best_val_loss = m["val_loss"]
+                save(best_ck)
         if step % cfg.ckpt_every == 0 or step == cfg.steps:
             save(ck)
     save(f"{cfg.out}/final.pt")
