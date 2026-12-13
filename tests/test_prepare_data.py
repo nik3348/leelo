@@ -31,6 +31,22 @@ def test_row_targets_encodes_valid_white_evaluation():
     assert target[5] is True
 
 
+def test_row_targets_normalizes_castling_uci_aliases():
+    board = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    for uci, destination in (("e1g1", chess.G1), ("e1h1", chess.G1),
+                             ("e1c1", chess.C1), ("e1a1", chess.C1)):
+        target = row_targets({
+            "fen": board.fen(),
+            "line": uci,
+            "depth": "24",
+            "cp": 100,
+            "mate": None,
+        }, 20)
+
+        assert target is not None
+        assert target[3] == chess.E1 * 64 + destination
+
+
 def test_resolve_eval_perspective_matches_output_transform():
     values = np.array([0.8, 0.8], dtype=np.float32)
     white_to_move = np.array([True, False])

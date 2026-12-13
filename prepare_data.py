@@ -42,7 +42,7 @@ def row_targets(row, min_depth):
         return None
     try:
         board = chess.Board(row["fen"])
-        move = chess.Move.from_uci(row["line"].split()[0])
+        move = board.parse_uci(row["line"].split()[0])
     except (KeyError, IndexError, TypeError, ValueError):
         return None
     if move not in board.legal_moves:
