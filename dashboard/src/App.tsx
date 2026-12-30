@@ -308,9 +308,9 @@ function App() {
               <input id="fen-input" value={fenInput} onChange={(event) => setFenInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') loadFen() }} spellCheck={false} />
               <button className="load-button" onClick={loadFen}>Load</button>
             </div>
-            <button className="evaluate-button" onClick={() => void evaluatePosition()} disabled={!selectedCheckpoint || evaluating}>
+            <button className="evaluate-button" onClick={() => void evaluatePosition()} disabled={!selectedCheckpoint || evaluating || fenInput !== fen}>
               {evaluating ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
-              {evaluating ? 'Evaluating position…' : selectedCheckpoint ? 'Evaluate with model' : 'Select a checkpoint to evaluate'}
+              {evaluating ? 'Evaluating position…' : !selectedCheckpoint ? 'Select a checkpoint to evaluate' : fenInput !== fen ? 'Load the position first' : 'Evaluate with model'}
             </button>
 
             {evaluation ? (
@@ -327,7 +327,7 @@ function App() {
                 <p className="eval-disclaimer">Value is the model’s estimate, not a search-engine score. Early checkpoints may be poorly calibrated.</p>
               </div>
             ) : (
-              <div className="evaluation-placeholder"><span className="placeholder-mark"><BrainCircuit size={16} /></span><span>Enter a FEN or move pieces, then run an evaluation.</span></div>
+              <div className="evaluation-placeholder"><span className="placeholder-mark"><BrainCircuit size={16} /></span><span>Load a FEN or move pieces, then run an evaluation.</span></div>
             )}
           </article>
         </section>

@@ -1,4 +1,6 @@
 import csv
+import math
+import pickle
 from functools import lru_cache
 from pathlib import Path
 
@@ -40,6 +42,8 @@ def _read_metrics(path: Path) -> list[dict[str, float]]:
                 step, policy_loss, top1, value_loss = map(float, row[:4])
             except (ValueError, TypeError):
                 continue
+            if not all(map(math.isfinite, (step, policy_loss, top1, value_loss))):
+                continue  # a diverged run logs nan, which JSON cannot carry
             metrics.append({
                 "step": step,
                 "policy_loss": policy_loss,
@@ -54,7 +58,7 @@ def _model_for(path: Path, modified_ns: int) -> ChessNet:
     """modified_ns is only a cache key: it reloads a checkpoint that training has overwritten."""
     try:
         return load_model(path)
-    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+    except (EOFError, KeyError, OSError, RuntimeError, TypeError, ValueError, pickle.UnpicklingError) as exc:
         raise HTTPException(
             status_code=400, detail=f"Could not load checkpoint: {exc}"
         ) from exc

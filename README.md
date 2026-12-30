@@ -71,6 +71,7 @@ In another terminal:
 
 ```sh
 cd dashboard
+npm ci
 npm run dev
 ```
 

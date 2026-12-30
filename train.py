@@ -92,12 +92,12 @@ def validate_checkpoint(sd, cfg, manifest):
     old_cfg = sd.get("cfg", {})
     incompatible = {
         key: (old_cfg.get(key), getattr(cfg, key))
-        for key in ("d", "layers", "heads")
+        for key in ("d", "layers", "heads", "n_val")
         if key in old_cfg and old_cfg[key] != getattr(cfg, key)
     }
     if incompatible:
         raise ValueError(
-            f"Checkpoint architecture does not match current arguments: {incompatible}"
+            f"Checkpoint does not match current arguments: {incompatible}"
         )
     old_manifest = sd.get("data_manifest")
     if old_manifest is not None and old_manifest != manifest:
@@ -148,6 +148,11 @@ def main():
     torch.manual_seed(cfg.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     os.makedirs(cfg.out, exist_ok=True)
+
+    def autocast():
+        # CPUs without bf16 support run it many times slower than 32-bit.
+        return torch.autocast(dev, dtype=torch.bfloat16, enabled=dev == "cuda")
+
     arrs = [np.load(f"{cfg.data}/{n}.npy", mmap_mode="r") for n in ("tokens", "glob", "policy", "value")]
     lengths = [len(a) for a in arrs]
     if len(set(lengths)) != 1:
@@ -221,7 +226,7 @@ def main():
         n = len(val[0])
         for i in range(0, n, 1024):
             t, g, p, v = (x[i:i + 1024].to(dev) for x in val)
-            with torch.autocast(dev, dtype=torch.bfloat16):
+            with autocast():
                 lg, vl = model(t, g)
             b = len(t)
             tot["p_loss"] += F.cross_entropy(lg.float(), p.long(), reduction="sum").item()
@@ -244,7 +249,7 @@ def main():
             for gp in opt.param_groups:
                 gp["lr"] = lr_at(step)
             t, g, p, v = (x.to(dev, non_blocking=True) for x in q.get())
-            with torch.autocast(dev, dtype=torch.bfloat16):
+            with autocast():
                 lg, vl = model(t, g)
             lp = F.cross_entropy(lg.float(), p.long())
             lv = F.binary_cross_entropy_with_logits(vl.float(), v)

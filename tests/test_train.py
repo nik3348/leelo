@@ -10,7 +10,7 @@ import train
 from encoding import DATA_FORMAT, encode_board, move_index
 from train import (
     Config, check_manifest, checkpoint_best_loss, legal_action_mask, legal_masks_for,
-    legal_policy_metrics, trim_log,
+    legal_policy_metrics, trim_log, validate_checkpoint,
 )
 
 
@@ -71,6 +71,14 @@ def test_best_loss_is_reused_only_for_same_value_weight():
 
     assert checkpoint_best_loss(checkpoint, Config(value_w=2.0)) == 1.5
     assert math.isinf(checkpoint_best_loss(checkpoint, Config(value_w=1.0)))
+
+
+def test_resume_rejects_a_different_validation_split():
+    checkpoint = {"cfg": {"n_val": 1000}}
+
+    validate_checkpoint(checkpoint, Config(n_val=1000), {})
+    with pytest.raises(ValueError, match="n_val"):
+        validate_checkpoint(checkpoint, Config(n_val=5000), {})
 
 
 def test_trim_log_drops_later_and_half_written_lines(tmp_path):

@@ -29,6 +29,11 @@ def opening_schedule(openings, games, seed):
     return [order[(i // 2) % len(order)] for i in range(games)]
 
 
+def game_over(board):
+    """Ends on an actual threefold or fifty-move draw, not when a side merely could claim one."""
+    return board.is_game_over() or board.is_repetition(3) or board.is_fifty_moves()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt"); ap.add_argument("--elo", type=int, default=1500)
@@ -68,12 +73,12 @@ def main():
         for i, fen in enumerate(opening_schedule(openings, a.games, a.seed)):
             net_white = i % 2 == 0
             board = chess.Board(fen)
-            while not board.is_game_over(claim_draw=True) and board.ply() < a.max_plies:
+            while not game_over(board) and board.ply() < a.max_plies:
                 if (board.turn == chess.WHITE) == net_white:
                     board.push(pick_move(model, board, dev))
                 else:
                     board.push(sf.play(board, chess.engine.Limit(time=a.sf_time)).move)
-            res = board.result(claim_draw=True) if board.is_game_over(claim_draw=True) else "1/2-1/2"
+            res = board.result() if board.is_game_over() else "1/2-1/2"
             s = {"1-0": 1.0, "0-1": 0.0}.get(res, 0.5)
             net_score = s if net_white else 1 - s
             score += net_score
