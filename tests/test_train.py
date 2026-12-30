@@ -1,3 +1,4 @@
+import json
 import math
 
 import chess
@@ -5,10 +6,11 @@ import numpy as np
 import pytest
 import torch
 
+import train
 from encoding import DATA_FORMAT, encode_board, move_index
 from train import (
     Config, check_manifest, checkpoint_best_loss, legal_action_mask, legal_masks_for,
-    legal_policy_metrics,
+    legal_policy_metrics, trim_log,
 )
 
 
@@ -69,3 +71,41 @@ def test_best_loss_is_reused_only_for_same_value_weight():
 
     assert checkpoint_best_loss(checkpoint, Config(value_w=2.0)) == 1.5
     assert math.isinf(checkpoint_best_loss(checkpoint, Config(value_w=1.0)))
+
+
+def test_trim_log_drops_later_and_half_written_lines(tmp_path):
+    log = tmp_path / "log.csv"
+    trim_log(str(log), 10)
+    assert not log.exists()
+
+    log.write_text("5,1,1\n10,1,1\n15,1,1\n1")
+    trim_log(str(log), 10)
+    assert log.read_text() == "5,1,1\n10,1,1\n"
+
+
+def test_resume_continues_log_without_duplicates(tmp_path, monkeypatch):
+    data, out = tmp_path / "data", tmp_path / "run"
+    data.mkdir()
+    tokens, glob, _ = encode_board(chess.Board())
+    np.save(data / "tokens.npy", np.repeat(tokens[None], 16, 0))
+    np.save(data / "glob.npy", np.repeat(glob[None], 16, 0))
+    np.save(data / "policy.npy", np.full(16, chess.E2 * 64 + chess.E4, np.int16))
+    np.save(data / "value.npy", np.full(16, 0.5, np.float32))
+    (data / "manifest.json").write_text(json.dumps({"format": DATA_FORMAT}))
+
+    def run(steps):
+        monkeypatch.setattr("sys.argv", [
+            "train.py", "--data", str(data), "--out", str(out), "--d", "32",
+            "--layers", "1", "--heads", "4", "--batch", "4", "--n_val", "4",
+            "--steps", str(steps), "--warmup", "1", "--eval_every", "2",
+            "--ckpt_every", "4"])
+        train.main()
+
+    run(4)
+    with (out / "log.csv").open("a") as log:
+        log.write("6,9,9,9,9,9,9\n")  # validated, then killed before the checkpoint
+    run(8)
+
+    steps = [int(row.split(",")[0]) for row in (out / "log.csv").read_text().splitlines()]
+    assert steps == [2, 4, 6, 8]
+    assert torch.load(out / "last.pt", weights_only=True)["step"] == 8

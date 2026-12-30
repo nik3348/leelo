@@ -25,7 +25,6 @@ class Config:
     n_val: int = 20_000
     eval_every: int = 1000
     ckpt_every: int = 1000
-    compile: int = 0
     seed: int = 0
 
 
@@ -108,6 +107,17 @@ def validate_checkpoint(sd, cfg, manifest):
         )
 
 
+def trim_log(path, step):
+    """Drop rows past `step`, and any half-written last line, left by an interrupted run."""
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        kept = [line for line in f if line.endswith("\n") and int(line.split(",")[0]) <= step]
+    with open(path + ".tmp", "w") as f:
+        f.writelines(kept)
+    os.replace(path + ".tmp", path)
+
+
 def parse():
     ap = argparse.ArgumentParser()
     for f in fields(Config):
@@ -166,23 +176,22 @@ def main():
             )
     legal_val_masks = legal_masks_for(*val[:3])
 
-    raw = ChessNet(cfg.d, cfg.layers, cfg.heads).to(dev)
-    print(f"params: {sum(p.numel() for p in raw.parameters())/1e6:.2f}M  device: {dev}")
-    opt = torch.optim.AdamW(raw.parameters(), lr=cfg.lr, weight_decay=cfg.wd, betas=(0.9, 0.95))
+    model = ChessNet(cfg.d, cfg.layers, cfg.heads).to(dev)
+    print(f"params: {sum(p.numel() for p in model.parameters())/1e6:.2f}M  device: {dev}")
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.wd, betas=(0.9, 0.95))
     step, ck = 0, f"{cfg.out}/last.pt"
     best_ck = f"{cfg.out}/best.pt"
     best_val_loss = math.inf
     if os.path.exists(ck):
         sd = torch.load(ck, map_location=dev, weights_only=True)
         validate_checkpoint(sd, cfg, manifest)
-        raw.load_state_dict(sd["model"]); opt.load_state_dict(sd["opt"]); step = sd["step"]
+        model.load_state_dict(sd["model"]); opt.load_state_dict(sd["opt"]); step = sd["step"]
         best_val_loss = checkpoint_best_loss(sd, cfg)
         print("resumed from step", step)
     if os.path.exists(best_ck):
         best_sd = torch.load(best_ck, map_location=dev, weights_only=True)
         validate_checkpoint(best_sd, cfg, manifest)
         best_val_loss = min(best_val_loss, checkpoint_best_loss(best_sd, cfg))
-    model = torch.compile(raw) if cfg.compile else raw
 
     def lr_at(s):
         if s < cfg.warmup:
@@ -192,7 +201,7 @@ def main():
 
     def save(path):
         torch.save({
-            "model": raw.state_dict(),
+            "model": model.state_dict(),
             "opt": opt.state_dict(),
             "step": step,
             "cfg": asdict(cfg),
@@ -204,7 +213,7 @@ def main():
 
     @torch.no_grad()
     def evaluate():
-        raw.eval()
+        model.eval()
         tot = {
             "p_loss": 0., "top1": 0., "v_loss": 0.,
             "legal_p_loss": 0., "legal_top1": 0.,
@@ -213,7 +222,7 @@ def main():
         for i in range(0, n, 1024):
             t, g, p, v = (x[i:i + 1024].to(dev) for x in val)
             with torch.autocast(dev, dtype=torch.bfloat16):
-                lg, vl = raw(t, g)
+                lg, vl = model(t, g)
             b = len(t)
             tot["p_loss"] += F.cross_entropy(lg.float(), p.long(), reduction="sum").item()
             tot["top1"] += (lg.argmax(-1) == p.long()).sum().item()
@@ -223,41 +232,43 @@ def main():
             )
             tot["legal_p_loss"] += legal_loss
             tot["legal_top1"] += legal_top1
-        raw.train()
+        model.train()
         return {k: x / n for k, x in tot.items()}
 
     q = prefetch(arrs, n_train, cfg.batch, step, cfg.seed)
-    log = open(f"{cfg.out}/log.csv", "a")
+    log_path = f"{cfg.out}/log.csv"
+    trim_log(log_path, step)
     t0 = time.time()
-    while step < cfg.steps:
-        for gp in opt.param_groups:
-            gp["lr"] = lr_at(step)
-        t, g, p, v = (x.to(dev, non_blocking=True) for x in q.get())
-        with torch.autocast(dev, dtype=torch.bfloat16):
-            lg, vl = model(t, g)
-        lp = F.cross_entropy(lg.float(), p.long())
-        lv = F.binary_cross_entropy_with_logits(vl.float(), v)
-        loss = lp + cfg.value_w * lv
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(raw.parameters(), 1.0)
-        opt.step()
-        step += 1
-        if step % 100 == 0:
-            print(f"step {step} p_loss {lp.item():.3f} v_loss {lv.item():.3f} {time.time()-t0:.0f}s", flush=True)
-        if step % cfg.eval_every == 0 or step == cfg.steps:
-            m = evaluate()
-            m["val_loss"] = m["p_loss"] + cfg.value_w * m["v_loss"]
-            print("VAL", step, {k: round(x, 4) for k, x in m.items()}, flush=True)
-            log.write(
-                f"{step},{m['p_loss']},{m['top1']},{m['v_loss']},"
-                f"{m['legal_p_loss']},{m['legal_top1']},{m['val_loss']}\n"
-            ); log.flush()
-            if m["val_loss"] < best_val_loss:
-                best_val_loss = m["val_loss"]
-                save(best_ck)
-        if step % cfg.ckpt_every == 0 or step == cfg.steps:
-            save(ck)
+    with open(log_path, "a") as log:
+        while step < cfg.steps:
+            for gp in opt.param_groups:
+                gp["lr"] = lr_at(step)
+            t, g, p, v = (x.to(dev, non_blocking=True) for x in q.get())
+            with torch.autocast(dev, dtype=torch.bfloat16):
+                lg, vl = model(t, g)
+            lp = F.cross_entropy(lg.float(), p.long())
+            lv = F.binary_cross_entropy_with_logits(vl.float(), v)
+            loss = lp + cfg.value_w * lv
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            step += 1
+            if step % 100 == 0:
+                print(f"step {step} p_loss {lp.item():.3f} v_loss {lv.item():.3f} {time.time()-t0:.0f}s", flush=True)
+            if step % cfg.eval_every == 0 or step == cfg.steps:
+                m = evaluate()
+                m["val_loss"] = m["p_loss"] + cfg.value_w * m["v_loss"]
+                print("VAL", step, {k: round(x, 4) for k, x in m.items()}, flush=True)
+                log.write(
+                    f"{step},{m['p_loss']},{m['top1']},{m['v_loss']},"
+                    f"{m['legal_p_loss']},{m['legal_top1']},{m['val_loss']}\n"
+                ); log.flush()
+                if m["val_loss"] < best_val_loss:
+                    best_val_loss = m["val_loss"]
+                    save(best_ck)
+            if step % cfg.ckpt_every == 0 or step == cfg.steps:
+                save(ck)
 
 
 if __name__ == "__main__":
