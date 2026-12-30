@@ -49,3 +49,12 @@ class ChessNet(nn.Module):
         sq = x[:, 1:]
         logits = (self.q(sq) @ self.k(sq).transpose(1, 2)) / math.sqrt(self.d)  # (B,64,64)
         return logits.flatten(1), self.value(x[:, 0]).squeeze(-1)
+
+
+def load_model(path, device="cpu"):
+    """Load a train.py checkpoint for inference."""
+    state = torch.load(path, map_location=device, weights_only=True)
+    cfg = state["cfg"]
+    model = ChessNet(cfg["d"], cfg["layers"], cfg["heads"]).to(device)
+    model.load_state_dict(state["model"])
+    return model.eval()

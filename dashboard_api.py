@@ -1,5 +1,5 @@
 import csv
-import math
+from functools import lru_cache
 from pathlib import Path
 
 import chess
@@ -7,15 +7,13 @@ import torch
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from encoding import encode_board, move_index
-from model import ChessNet
+from encoding import best_legal_move, encode_board
+from model import ChessNet, load_model
 
 ROOT = Path(__file__).resolve().parent
 RUNS_DIR = ROOT / "runs"
-DEVICE = torch.device("cpu")
 
 app = FastAPI(title="Leelo dashboard API")
-_models: dict[Path, tuple[int, ChessNet]] = {}
 torch.set_num_threads(1)
 
 
@@ -51,32 +49,15 @@ def _read_metrics(path: Path) -> list[dict[str, float]]:
     return metrics
 
 
-def _model_for(path: Path) -> ChessNet:
+@lru_cache(maxsize=1)
+def _model_for(path: Path, modified_ns: int) -> ChessNet:
+    """modified_ns is only a cache key: it reloads a checkpoint that training has overwritten."""
     try:
-        modified = path.stat().st_mtime_ns
-    except OSError as exc:
-        raise HTTPException(status_code=404, detail="Checkpoint not found") from exc
-    cached = _models.get(path)
-    if cached and cached[0] == modified:
-        return cached[1]
-
-    try:
-        state = torch.load(path, map_location=DEVICE, weights_only=True)
-        config = state["cfg"]
-        model = ChessNet(config["d"], config["layers"], config["heads"]).to(DEVICE)
-        model.load_state_dict(state["model"])
+        return load_model(path)
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=400, detail=f"Could not load checkpoint: {exc}"
         ) from exc
-    model.eval()
-    _models[path] = (modified, model)
-    return model
-
-
-@app.get("/api/health")
-def health():
-    return {"status": "ok"}
 
 
 @app.get("/api/runs")
@@ -114,32 +95,18 @@ def evaluate(request: EvaluateRequest):
         raise HTTPException(status_code=422, detail=f"Invalid FEN: {exc}") from exc
 
     tokens, glob, flipped = encode_board(board)
-    model = _model_for(checkpoint_path)
+    model = _model_for(checkpoint_path, checkpoint_path.stat().st_mtime_ns)
     with torch.inference_mode():
         logits, value_logit = model(
-            torch.from_numpy(tokens)[None].to(DEVICE),
-            torch.from_numpy(glob)[None].to(DEVICE),
+            torch.from_numpy(tokens)[None],
+            torch.from_numpy(glob)[None],
         )
-    probabilities = torch.sigmoid(value_logit.float()).item()
-    best_move = None
-    best_score = -math.inf
-    for move in board.legal_moves:
-        if move.promotion and move.promotion != chess.QUEEN:
-            continue
-        score = logits[0, move_index(move, flipped)].item()
-        if score > best_score:
-            best_move, best_score = move, score
+    probability = torch.sigmoid(value_logit.float()).item()
+    best_move = best_legal_move(board, logits[0], flipped)
 
     return {
-        "fen": board.fen(),
         "side_to_move": "white" if board.turn == chess.WHITE else "black",
-        "win_probability_for_side_to_move": probabilities,
-        "win_probability_for_white": probabilities if board.turn else 1 - probabilities,
-        "evaluation_cp_for_side_to_move": round(
-            math.log(
-                min(max(probabilities, 0.001), 0.999)
-                / (1 - min(max(probabilities, 0.001), 0.999))
-            ) / 0.00368208
-        ),
+        "win_probability_for_side_to_move": probability,
+        "win_probability_for_white": probability if board.turn else 1 - probability,
         "best_move": board.san(best_move) if best_move else None,
     }

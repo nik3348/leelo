@@ -8,15 +8,13 @@ deduplicates sampled FENs, and writes encoded arrays in chunks. The manifest
 records the commit, seed, shuffle-buffer size, label perspective, and output
 checksums.
 
-`--eval_perspective` selects the output label perspective; it defaults to
-`side-to-move`, which converts White-relative evaluations. `auto` infers and
-preserves the source perspective from its correlation with material.
+Value labels are always from the side to move's perspective; the dataset's
+White-relative evaluations are converted.
 
 ```sh
 uv run python prepare_data.py \
   --n 10000 \
   --min_depth 20 \
-  --eval_perspective side-to-move \
   --seed 42 \
   --shuffle_buffer 50000 \
   --out data/baseline_10k
@@ -24,8 +22,8 @@ uv run python prepare_data.py \
 
 For an exactly repeatable preparation, pass the recorded
 `dataset_revision` from `manifest.json` as `--revision`.
-When changing perspective, regenerate the data and use a new training output
-directory; checkpoints are tied to the data manifest.
+After regenerating data, use a new training output directory; checkpoints are
+tied to the data manifest.
 
 ## Strength evaluation
 
@@ -53,8 +51,8 @@ uv run python train.py \
 
 Validation logs include legal-move-masked policy loss and top-1 metrics.
 `best.pt` tracks the minimum combined validation loss
-(`policy_loss + value_w * value_loss`); `last.pt` and `final.pt` remain the
-latest checkpoints.
+(`policy_loss + value_w * value_loss`); `last.pt` is the latest
+checkpoint.
 
 ## Local training dashboard
 

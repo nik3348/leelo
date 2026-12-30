@@ -37,29 +37,21 @@ function App() {
   const [loadingRuns, setLoadingRuns] = useState(true)
   const [evaluating, setEvaluating] = useState(false)
 
-  const refreshRuns = async () => {
+  const loadRuns = () =>
+    getRuns()
+      .then(setRuns)
+      .catch((reason: unknown) => {
+        setError(reason instanceof Error ? reason.message : 'Could not load training runs')
+      })
+      .finally(() => setLoadingRuns(false))
+
+  const refreshRuns = () => {
     setLoadingRuns(true)
     setError('')
-    try {
-      const nextRuns = await getRuns()
-      setRuns(nextRuns)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not load training runs')
-    } finally {
-      setLoadingRuns(false)
-    }
+    void loadRuns()
   }
 
-  useEffect(() => {
-    let active = true
-    getRuns()
-      .then((nextRuns) => { if (active) setRuns(nextRuns) })
-      .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Could not load training runs')
-      })
-      .finally(() => { if (active) setLoadingRuns(false) })
-    return () => { active = false }
-  }, [])
+  useEffect(() => { void loadRuns() }, [])
 
   const selectedRun = runs.some((run) => run.name === runChoice)
     ? runChoice
@@ -159,7 +151,7 @@ function App() {
         </a>
         <div className="topbar-right">
           <span className="local-badge"><span className="status-dot" /> LOCAL WORKSPACE</span>
-          <button className="icon-button" onClick={() => void refreshRuns()} title="Refresh runs">
+          <button className="icon-button" onClick={refreshRuns} title="Refresh runs">
             <RefreshCw size={16} className={loadingRuns ? 'spin' : ''} />
           </button>
         </div>

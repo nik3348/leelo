@@ -28,7 +28,19 @@ def test_row_targets_encodes_valid_white_evaluation():
     assert target is not None
     assert target[0] == board.fen()
     assert target[4] > 0.5
-    assert target[5] is True
+
+
+def test_row_targets_converts_white_evaluation_for_black_to_move():
+    board = chess.Board("7k/8/8/8/8/8/4K3/6R1 b - - 0 1")
+    row = {
+        "fen": board.fen(),
+        "line": next(iter(board.legal_moves)).uci(),
+        "depth": "24",
+        "cp": 100,
+        "mate": None,
+    }
+
+    assert row_targets(row, 20)[4] < 0.5
 
 
 def test_row_targets_normalizes_castling_uci_aliases():
@@ -45,29 +57,6 @@ def test_row_targets_normalizes_castling_uci_aliases():
 
         assert target is not None
         assert target[3] == chess.E1 * 64 + destination
-
-
-def test_resolve_eval_perspective_matches_output_transform():
-    values = np.array([0.8, 0.8], dtype=np.float32)
-    white_to_move = np.array([True, False])
-
-    white, convert = prepare_data.resolve_eval_perspective("white", 0.4, 0.2)
-    assert white == "white"
-    np.testing.assert_array_equal(
-        prepare_data.convert_eval_values(values, white_to_move, convert), values
-    )
-
-    side_to_move, convert = prepare_data.resolve_eval_perspective("side-to-move", 0.4, 0.2)
-    assert side_to_move == "side-to-move"
-    np.testing.assert_allclose(
-        prepare_data.convert_eval_values(values, white_to_move, convert), [0.8, 0.2]
-    )
-
-    assert prepare_data.resolve_eval_perspective("auto", 0.4, 0.2) == ("white", False)
-    assert prepare_data.resolve_eval_perspective("auto", 0.2, 0.4) == (
-        "side-to-move",
-        False,
-    )
 
 
 def test_main_shuffles_stream_and_records_resolved_revision(tmp_path, monkeypatch):
@@ -118,7 +107,7 @@ def test_main_shuffles_stream_and_records_resolved_revision(tmp_path, monkeypatc
     assert manifest["seed"] == 17
     assert manifest["shuffle_buffer"] == 8
     assert manifest["positions"] == 3
-    assert manifest["eval_perspective_requested"] == "side-to-move"
+    assert manifest["eval_perspective"] == "side-to-move"
     assert np.load(tmp_path / "tokens.npy").shape == (3, 64)
     assert np.load(tmp_path / "value.npy").shape == (3,)
     assert not list(tmp_path.glob(".prepare-*"))

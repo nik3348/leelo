@@ -2,27 +2,25 @@
 Usage: uv run play.py runs/d256_l8/last.pt --elo 1500 --games 20
 Stockfish can be installed from PATH, /usr/games/stockfish, or tools/stockfish/.
 """
-import argparse, math, shutil
+import argparse, math, random, shutil
 from pathlib import Path
 import chess, chess.engine
 import torch
-from encoding import encode_board, move_index
-from model import ChessNet
+from encoding import best_legal_move, encode_board
+from model import load_model
 
 
 @torch.no_grad()
 def pick_move(model, board, dev):
     t, g, flip = encode_board(board)
     logits, _ = model(torch.from_numpy(t)[None].to(dev), torch.from_numpy(g)[None].to(dev))
-    logits = logits[0].float().cpu().numpy()
-    best, bs = None, -1e18
-    for m in board.legal_moves:
-        if m.promotion and m.promotion != chess.QUEEN:
-            continue  # policy head has no underpromotion; always promote to queen
-        s = logits[move_index(m, flip)]
-        if s > bs:
-            best, bs = m, s
-    return best
+    return best_legal_move(board, logits[0].float().cpu().numpy(), flip)
+
+
+def elo_at(score, opponent_elo):
+    """Elo implied by a score fraction, clamped so 0% and 100% stay finite."""
+    p = min(max(score, 0.01), 0.99)
+    return opponent_elo + 400 * math.log10(p / (1 - p))
 
 
 def main():
@@ -43,10 +41,7 @@ def main():
         if not openings:
             ap.error("--openings contained no FENs")
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    sd = torch.load(a.ckpt, map_location=dev, weights_only=True)
-    c = sd["cfg"]
-    model = ChessNet(c["d"], c["layers"], c["heads"]).to(dev)
-    model.load_state_dict(sd["model"]); model.eval()
+    model = load_model(a.ckpt, dev)
 
     bundled_stockfish = (
         Path(__file__).resolve().parent
@@ -64,12 +59,11 @@ def main():
     try:
         sf.configure({"UCI_LimitStrength": True, "UCI_Elo": a.elo})
         score = wins = draws = losses = 0.0
-        rng = __import__("random").Random(a.seed)
+        rng = random.Random(a.seed)
         for i in range(a.games):
             net_white = i % 2 == 0
             if openings:
-                fen = openings[rng.randrange(len(openings))]
-                board = chess.Board(fen)
+                board = chess.Board(rng.choice(openings))
             else:
                 board = chess.Board()
             while not board.is_game_over(claim_draw=True) and board.ply() < a.max_plies:
@@ -88,12 +82,8 @@ def main():
     finally:
         sf.quit()
     p = min(max(score / a.games, 0.01), 0.99)
-    z = 1.96
-    low = min(max(p - z * math.sqrt(p * (1 - p) / a.games), 0.01), 0.99)
-    high = min(max(p + z * math.sqrt(p * (1 - p) / a.games), 0.01), 0.99)
-    elo = a.elo + 400 * math.log10(p / (1 - p))
-    elo_low = a.elo + 400 * math.log10(low / (1 - low))
-    elo_high = a.elo + 400 * math.log10(high / (1 - high))
+    margin = 1.96 * math.sqrt(p * (1 - p) / a.games)
+    elo, elo_low, elo_high = (elo_at(x, a.elo) for x in (p, p - margin, p + margin))
     print(f"record W-D-L={wins:.0f}-{draws:.0f}-{losses:.0f}")
     print(f"score {score}/{a.games} ({p:.1%}); Elo vs SF({a.elo}): {elo:.0f} "
           f"(95% score interval: {elo_low:.0f}-{elo_high:.0f})")

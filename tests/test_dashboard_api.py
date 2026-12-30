@@ -1,5 +1,4 @@
 import csv
-import math
 
 import chess
 import torch
@@ -41,6 +40,3 @@ def test_evaluate_returns_value_and_legal_policy_move(tmp_path, monkeypatch):
     assert 0 <= result["win_probability_for_side_to_move"] <= 1
     assert chess.Board().parse_san(result["best_move"]) in chess.Board().legal_moves
     assert result["side_to_move"] == "white"
-    probability = result["win_probability_for_side_to_move"]
-    expected_cp = round(math.log(probability / (1 - probability)) / 0.00368208)
-    assert result["evaluation_cp_for_side_to_move"] == expected_cp

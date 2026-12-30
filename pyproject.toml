@@ -7,11 +7,13 @@ dependencies = [
     "fastapi>=0.166.0",
     "huggingface-hub>=2.6.0",
     "numpy>=2.5.5",
-    "pytest>=9.2.0",
     "python-chess>=1.999",
     "torch>=2.15.0",
     "uvicorn>=0.56.0",
 ]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -5,7 +5,7 @@ import chess
 import numpy as np
 import torch
 import torch.nn.functional as F
-from encoding import move_index
+from encoding import legal_moves, move_index
 from model import ChessNet
 
 
@@ -52,9 +52,7 @@ def legal_action_mask(tokens, glob):
         board.ep_square = chess.square(int(ep_files[0]), 5)
 
     mask = np.zeros(4096, dtype=np.bool_)
-    for move in board.legal_moves:
-        if move.promotion and move.promotion != chess.QUEEN:
-            continue
+    for move in legal_moves(board):
         mask[move_index(move, False)] = True
     if not mask.any():
         raise ValueError("Encoded position has no legal policy moves")
@@ -122,10 +120,7 @@ def main():
         raise ValueError("--n_val must be positive")
     if cfg.batch <= 0 or cfg.steps < 0 or cfg.warmup < 0:
         raise ValueError("--batch and --warmup must be positive/non-negative and --steps must be non-negative")
-    np.random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(cfg.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     os.makedirs(cfg.out, exist_ok=True)
     arrs = [np.load(f"{cfg.data}/{n}.npy", mmap_mode="r") for n in ("tokens", "glob", "policy", "value")]
@@ -149,11 +144,9 @@ def main():
             path = f"{cfg.data}/{name}"
             if not os.path.exists(path):
                 raise ValueError(f"Manifest references missing data file: {path}")
-            digest = hashlib.sha256()
             with open(path, "rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != expected:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            if digest != expected:
                 raise ValueError(
                     f"Data file failed manifest checksum: {path}. "
                     "Re-run prepare_data.py or use the matching manifest."
@@ -259,7 +252,6 @@ def main():
                 save(best_ck)
         if step % cfg.ckpt_every == 0 or step == cfg.steps:
             save(ck)
-    save(f"{cfg.out}/final.pt")
 
 
 if __name__ == "__main__":

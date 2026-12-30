@@ -32,3 +32,13 @@ def move_index(move: chess.Move, flip: bool) -> int:
         f ^= 56
         t ^= 56
     return f * 64 + t
+
+
+def legal_moves(board: chess.Board):
+    """Legal moves the policy head can express: it has no underpromotion, so queen only."""
+    return (m for m in board.legal_moves if m.promotion in (None, chess.QUEEN))
+
+
+def best_legal_move(board: chess.Board, logits, flip: bool):
+    """Highest-scoring legal move for a 4096-vector of policy logits, or None if there is none."""
+    return max(legal_moves(board), key=lambda m: logits[move_index(m, flip)], default=None)
