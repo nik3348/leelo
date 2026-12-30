@@ -3,15 +3,18 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import tempfile
 import time
+from itertools import groupby
+from operator import itemgetter
 
 import chess
 import numpy as np
 from datasets import load_dataset
 from huggingface_hub import HfApi
 
-from encoding import encode_board, move_index
+from encoding import DATA_FORMAT, encode_board, move_index
 
 
 def winprob(cp, mate):
@@ -45,6 +48,32 @@ def row_targets(row, min_depth):
     return row["fen"], tokens, glob, move_index(move, flipped), 1 - value if flipped else value
 
 
+def best_rows(rows):
+    """The source lists each position's rows together, deepest and best move first."""
+    for _, group in groupby(rows, key=itemgetter("fen")):
+        yield next(group)
+
+
+def shuffled(streams, buffer_size, rng):
+    """Mix streams at random through a bounded buffer."""
+    streams, buffer = list(streams), []
+    while streams:
+        stream = rng.choice(streams)
+        try:
+            row = next(stream)
+        except StopIteration:
+            streams.remove(stream)
+            continue
+        if len(buffer) < buffer_size:
+            buffer.append(row)
+            continue
+        i = rng.randrange(buffer_size)
+        yield buffer[i]
+        buffer[i] = row
+    rng.shuffle(buffer)
+    yield from buffer
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=2_000_000)
@@ -65,7 +94,11 @@ def main():
         revision=dataset_revision,
         split="train",
         streaming=True,
-    ).shuffle(seed=a.seed, buffer_size=a.shuffle_buffer)
+    )
+    # Pick rows per shard before mixing: IterableDataset.shuffle interleaves shards,
+    # which would separate the rows of one position.
+    shards = [best_rows(ds.shard(ds.num_shards, i)) for i in range(ds.num_shards)]
+    rows = shuffled(shards, a.shuffle_buffer, random.Random(a.seed))
 
     arrays = {
         "tokens.npy": np.empty((a.n, 64), np.uint8),
@@ -75,7 +108,7 @@ def main():
     }
     seen = set()
     count = 0
-    for row in ds:
+    for row in rows:
         target = row_targets(row, a.min_depth)
         if target is None:
             continue
@@ -106,6 +139,7 @@ def main():
                 hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
 
         manifest = {
+            "format": DATA_FORMAT,
             "dataset": a.dataset,
             "dataset_revision": dataset_revision,
             "dataset_revision_requested": a.revision,
@@ -114,7 +148,7 @@ def main():
             "eval_perspective": "side-to-move",
             "seed": a.seed,
             "shuffle_buffer": a.shuffle_buffer,
-            "sampling": "huggingface streaming shuffle buffer; unique FENs",
+            "sampling": "best row per FEN; shards mixed through a shuffle buffer",
             "hashes": hashes,
         }
         manifest_path = os.path.join(staging, "manifest.json")

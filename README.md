@@ -3,10 +3,12 @@
 ## Preparing training data
 
 The preparation script resolves the requested Hugging Face dataset revision to
-an immutable commit SHA, shuffles the streamed dataset with a bounded buffer,
-deduplicates sampled FENs, and writes encoded arrays in chunks. The manifest
-records the commit, seed, shuffle-buffer size, label perspective, and output
-checksums.
+an immutable commit SHA, keeps the first (deepest, best) row for each position,
+and mixes the dataset's shards through a bounded shuffle buffer. Encoded arrays
+are held in memory and saved once at the end, so an interrupted run saves
+nothing. The manifest records the data format, commit, seed, shuffle-buffer
+size, label perspective, and output checksums. Training rejects data prepared
+in an older format.
 
 Value labels are always from the side to move's perspective; the dataset's
 White-relative evaluations are converted.

@@ -2,6 +2,9 @@
 import chess
 import numpy as np
 
+# Bump when prepared data changes meaning; train.py rejects other versions.
+DATA_FORMAT = 2
+
 
 def encode_board(board: chess.Board):
     """Returns (tokens[64] uint8, glob[12] uint8, flip).
