@@ -87,6 +87,7 @@ function App() {
     requestId.current++
     setEvaluation(null)
     setEvaluating(false)
+    setError('')
   }
 
   const evaluatePosition = async () => {
@@ -133,7 +134,6 @@ function App() {
       setFen(nextFen)
       setFenInput(nextFen)
       clearEvaluation()
-      setError('')
     } catch {
       setError('That FEN is not a valid chess position.')
     }
