@@ -32,7 +32,7 @@ def test_black_to_move_is_mirrored_and_uses_absolute_castling_rights():
 
 
 def test_en_passant_file_is_encoded():
-    board = chess.Board("7k/8/8/3pP3/8/8/8/K7 b - d6 0 1")
+    board = chess.Board("7k/8/8/8/3Pp3/8/8/K7 b - d3 0 1")
 
     _, glob, flip = encode_board(board)
 
@@ -40,6 +40,16 @@ def test_en_passant_file_is_encoded():
     np.testing.assert_array_equal(glob[4:], np.array([
         0, 0, 0, 1, 0, 0, 0, 0,
     ], dtype=np.uint8))
+
+
+def test_en_passant_without_a_legal_capture_is_not_encoded():
+    board = chess.Board()
+    board.push_uci("e2e4")
+    assert board.ep_square == chess.E3
+
+    _, glob, _ = encode_board(board)
+
+    assert not glob[4:].any()
 
 
 def test_move_index_uses_side_to_move_frame():

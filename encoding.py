@@ -20,7 +20,7 @@ def encode_board(board: chess.Board):
     g[1] = b.has_queenside_castling_rights(chess.WHITE)
     g[2] = b.has_kingside_castling_rights(chess.BLACK)
     g[3] = b.has_queenside_castling_rights(chess.BLACK)
-    if b.ep_square is not None:
+    if b.has_legal_en_passant():  # python-chess sets ep_square after every double push
         g[4 + chess.square_file(b.ep_square)] = 1
     return tokens, g, flip
 

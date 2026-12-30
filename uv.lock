@@ -336,11 +336,11 @@ name = "leelo"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "chess" },
     { name = "datasets" },
     { name = "fastapi" },
     { name = "huggingface-hub" },
     { name = "numpy" },
-    { name = "python-chess" },
     { name = "torch" },
     { name = "uvicorn" },
 ]
@@ -352,11 +352,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "chess", specifier = ">=1.11.2" },
     { name = "datasets", specifier = ">=5.2.0" },
     { name = "fastapi", specifier = ">=0.166.0" },
     { name = "huggingface-hub", specifier = ">=2.6.0" },
     { name = "numpy", specifier = ">=2.5.5" },
-    { name = "python-chess", specifier = ">=1.999" },
     { name = "torch", specifier = ">=2.15.0" },
     { name = "uvicorn", specifier = ">=0.56.0" },
 ]
@@ -1029,18 +1029,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/79/42/bb4641652e58dedeac2ec51abc1f8cae4fee4ec63899a0999016229a0f2a/pytest-9.2.0.tar.gz", hash = "sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b", size = 1797555, upload-time = "2026-10-27T21:30:20.728Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl", hash = "sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588", size = 411776, upload-time = "2026-10-27T21:30:19.131Z" },
-]
-
-[[package]]
-name = "python-chess"
-version = "1.999"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "chess" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/5f/60/7c7d132b6683ff215bf705fc55ffc0240a6cddea89657407ca0a4fb628d0/python-chess-1.999.tar.gz", hash = "sha256:8cad0388c42242d890ac6368ad64def15cd0165db033df0ad479492e266e5e6c", size = 1453, upload-time = "2020-10-26T11:30:10.118Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/47/dfebc06e589530691d33c71bc7b3d8d311252b58ae338980fd4327fe77f2/python_chess-1.999-py3-none-any.whl", hash = "sha256:93b562f8f1124cb7bf56fb095e18743758e69dc6a028ccda0badcaa5c59d88c8", size = 1401, upload-time = "2020-10-26T11:30:07.758Z" },
 ]
 
 [[package]]
