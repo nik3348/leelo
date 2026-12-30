@@ -62,6 +62,13 @@ def test_row_targets_normalizes_castling_uci_aliases():
         assert target[3] == chess.E1 * 64 + destination
 
 
+def test_row_targets_skips_underpromotion():
+    row = {"fen": "7k/P7/8/8/8/8/8/7K w - - 0 1", "depth": "24", "cp": 100, "mate": None}
+
+    assert row_targets({**row, "line": "a7a8q"}, 20) is not None
+    assert row_targets({**row, "line": "a7a8n"}, 20) is None
+
+
 def test_best_rows_keeps_first_row_of_each_position():
     rows = [{"fen": "a", "line": "best"}, {"fen": "a", "line": "worse"},
             {"fen": "b", "line": "best"}]
@@ -117,7 +124,6 @@ def test_main_keeps_best_moves_and_records_resolved_revision(tmp_path, monkeypat
 
     monkeypatch.setattr(prepare_data, "HfApi", FakeHub)
     monkeypatch.setattr(prepare_data, "load_dataset", lambda *args, **kwargs: FakeDataset())
-    monkeypatch.setattr(prepare_data.time, "sleep", lambda _: None)
     monkeypatch.setattr(
         "sys.argv",
         [

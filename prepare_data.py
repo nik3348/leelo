@@ -5,7 +5,6 @@ import json
 import os
 import random
 import tempfile
-import time
 from itertools import groupby
 from operator import itemgetter
 
@@ -14,7 +13,7 @@ import numpy as np
 from datasets import load_dataset
 from huggingface_hub import HfApi
 
-from encoding import DATA_FORMAT, encode_board, move_index
+from encoding import DATA_FORMAT, encode_board, legal_moves, move_index
 
 
 def winprob(cp, mate):
@@ -41,7 +40,7 @@ def row_targets(row, min_depth):
         move = board.parse_uci(row["line"].split()[0])
     except (KeyError, IndexError, TypeError, ValueError):
         return None
-    if move not in board.legal_moves:
+    if move not in legal_moves(board):  # also skips underpromotions
         return None
     tokens, glob, flipped = encode_board(board)
     value = np.float32(winprob(cp, mate))  # source evaluations are White-relative
@@ -94,6 +93,7 @@ def main():
         revision=dataset_revision,
         split="train",
         streaming=True,
+        batch_size=1000,  # default is a whole 1M-row group per shard, which needs over 19 GB
     )
     # Pick rows per shard before mixing: IterableDataset.shuffle interleaves shards,
     # which would separate the rows of one position.
@@ -123,9 +123,6 @@ def main():
             print(f"{count:,} positions", flush=True)
         if count >= a.n:
             break
-
-    # Give remote Parquet I/O callbacks time to finish before interpreter shutdown.
-    time.sleep(10)
 
     if count == 0:
         ap.error("No valid positions found; check the dataset, depth, and line fields")
@@ -164,3 +161,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # Everything is saved; the open Parquet streams can deadlock a normal interpreter shutdown.
+    os._exit(0)
