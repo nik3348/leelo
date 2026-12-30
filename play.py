@@ -23,6 +23,12 @@ def elo_at(score, opponent_elo):
     return opponent_elo + 400 * math.log10(p / (1 - p))
 
 
+def opening_schedule(openings, games, seed):
+    """One FEN per game; each opening is used twice in a row so the net plays both colours."""
+    order = random.Random(seed).sample(openings, len(openings))
+    return [order[(i // 2) % len(order)] for i in range(games)]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt"); ap.add_argument("--elo", type=int, default=1500)
@@ -34,7 +40,7 @@ def main():
     a = ap.parse_args()
     if a.games <= 0 or a.max_plies <= 0 or a.sf_time <= 0:
         ap.error("--games and --max_plies must be positive and --sf_time must be > 0")
-    openings = None
+    openings = [chess.STARTING_FEN]
     if a.openings:
         with open(a.openings) as f:
             openings = [line.strip() for line in f if line.strip()]
@@ -59,13 +65,9 @@ def main():
     try:
         sf.configure({"UCI_LimitStrength": True, "UCI_Elo": a.elo})
         score = wins = draws = losses = 0.0
-        rng = random.Random(a.seed)
-        for i in range(a.games):
+        for i, fen in enumerate(opening_schedule(openings, a.games, a.seed)):
             net_white = i % 2 == 0
-            if openings:
-                board = chess.Board(rng.choice(openings))
-            else:
-                board = chess.Board()
+            board = chess.Board(fen)
             while not board.is_game_over(claim_draw=True) and board.ply() < a.max_plies:
                 if (board.turn == chess.WHITE) == net_white:
                     board.push(pick_move(model, board, dev))
