@@ -5,7 +5,7 @@ import chess
 import numpy as np
 import torch
 import torch.nn.functional as F
-from encoding import legal_moves, move_index
+from encoding import DATA_FORMAT, legal_moves, move_index
 from model import ChessNet
 
 
@@ -59,9 +59,16 @@ def legal_action_mask(tokens, glob):
     return mask
 
 
-def legal_policy_metrics(logits, targets, legal_masks):
-    if not legal_masks.gather(1, targets.long().unsqueeze(1)).all().item():
+def legal_masks_for(tokens, glob, policy):
+    masks = torch.from_numpy(np.stack([
+        legal_action_mask(t.numpy(), g.numpy()) for t, g in zip(tokens, glob)
+    ]))
+    if not masks.gather(1, policy.long().unsqueeze(1)).all().item():
         raise ValueError("Validation policy target is not a legal action")
+    return masks
+
+
+def legal_policy_metrics(logits, targets, legal_masks):
     legal_logits = logits.float().masked_fill(~legal_masks, -torch.inf)
     loss = F.cross_entropy(legal_logits, targets.long(), reduction="sum").item()
     top1 = (legal_logits.argmax(-1) == targets.long()).sum().item()
@@ -72,6 +79,14 @@ def checkpoint_best_loss(sd, cfg):
     if sd.get("best_value_w") != cfg.value_w:
         return math.inf
     return sd.get("best_val_loss", math.inf)
+
+
+def check_manifest(manifest):
+    if manifest.get("format") != DATA_FORMAT:
+        raise ValueError(
+            f"Data format is {manifest.get('format')}, expected {DATA_FORMAT}. "
+            "Re-run prepare_data.py to rebuild it."
+        )
 
 
 def validate_checkpoint(sd, cfg, manifest):
@@ -86,7 +101,7 @@ def validate_checkpoint(sd, cfg, manifest):
             f"Checkpoint architecture does not match current arguments: {incompatible}"
         )
     old_manifest = sd.get("data_manifest")
-    if manifest is not None and old_manifest is not None and old_manifest != manifest:
+    if old_manifest is not None and old_manifest != manifest:
         raise ValueError(
             "Checkpoint was trained on different data. "
             "Use a matching --data directory or a new --out directory."
@@ -135,22 +150,21 @@ def main():
         )
     val = [torch.from_numpy(np.array(a[n_train:], copy=True)) for a in arrs]
 
-    manifest = None
-    manifest_path = f"{cfg.data}/manifest.json"
-    if os.path.exists(manifest_path):
-        with open(manifest_path) as f:
-            manifest = json.load(f)
-        for name, expected in manifest.get("hashes", {}).items():
-            path = f"{cfg.data}/{name}"
-            if not os.path.exists(path):
-                raise ValueError(f"Manifest references missing data file: {path}")
-            with open(path, "rb") as f:
-                digest = hashlib.file_digest(f, "sha256").hexdigest()
-            if digest != expected:
-                raise ValueError(
-                    f"Data file failed manifest checksum: {path}. "
-                    "Re-run prepare_data.py or use the matching manifest."
-                )
+    with open(f"{cfg.data}/manifest.json") as f:
+        manifest = json.load(f)
+    check_manifest(manifest)
+    for name, expected in manifest.get("hashes", {}).items():
+        path = f"{cfg.data}/{name}"
+        if not os.path.exists(path):
+            raise ValueError(f"Manifest references missing data file: {path}")
+        with open(path, "rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        if digest != expected:
+            raise ValueError(
+                f"Data file failed manifest checksum: {path}. "
+                "Re-run prepare_data.py or use the matching manifest."
+            )
+    legal_val_masks = legal_masks_for(*val[:3])
 
     raw = ChessNet(cfg.d, cfg.layers, cfg.heads).to(dev)
     print(f"params: {sum(p.numel() for p in raw.parameters())/1e6:.2f}M  device: {dev}")
@@ -188,22 +202,14 @@ def main():
         }, path + ".tmp")
         os.replace(path + ".tmp", path)
 
-    legal_val_masks = None
-
     @torch.no_grad()
     def evaluate():
-        nonlocal legal_val_masks
         raw.eval()
         tot = {
             "p_loss": 0., "top1": 0., "v_loss": 0.,
             "legal_p_loss": 0., "legal_top1": 0.,
         }
         n = len(val[0])
-        if legal_val_masks is None:
-            legal_val_masks = torch.from_numpy(np.stack([
-                legal_action_mask(t.numpy(), g.numpy())
-                for t, g in zip(val[0], val[1])
-            ]))
         for i in range(0, n, 1024):
             t, g, p, v = (x[i:i + 1024].to(dev) for x in val)
             with torch.autocast(dev, dtype=torch.bfloat16):
