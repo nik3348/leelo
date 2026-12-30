@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Chess } from 'chess.js'
 import { Chessboard } from 'react-chessboard'
 import {
@@ -36,6 +36,7 @@ function App() {
   const [error, setError] = useState('')
   const [loadingRuns, setLoadingRuns] = useState(true)
   const [evaluating, setEvaluating] = useState(false)
+  const requestId = useRef(0)
 
   const loadRuns = () =>
     getRuns()
@@ -81,8 +82,16 @@ function App() {
       return `${index === 0 ? 'M' : 'L'} ${chartX(index)} ${chartY(metric[key], max)}`
     }).join(' ')
 
+  // Also cancels a pending request: its reply belongs to the previous position or model.
+  const clearEvaluation = () => {
+    requestId.current++
+    setEvaluation(null)
+    setEvaluating(false)
+  }
+
   const evaluatePosition = async () => {
     if (!selectedRun || !selectedCheckpoint) return
+    const id = ++requestId.current
     setEvaluating(true)
     setError('')
     try {
@@ -93,12 +102,13 @@ function App() {
       })
       const result = (await response.json()) as Evaluation | { detail?: string }
       if (!response.ok) throw new Error('detail' in result ? result.detail : 'Evaluation failed')
-      setEvaluation(result as Evaluation)
+      if (id === requestId.current) setEvaluation(result as Evaluation)
     } catch (reason) {
+      if (id !== requestId.current) return
       setEvaluation(null)
       setError(reason instanceof Error ? reason.message : 'Evaluation failed')
     } finally {
-      setEvaluating(false)
+      if (id === requestId.current) setEvaluating(false)
     }
   }
 
@@ -110,7 +120,7 @@ function App() {
       const nextFen = game.fen()
       setFen(nextFen)
       setFenInput(nextFen)
-      setEvaluation(null)
+      clearEvaluation()
       return true
     } catch {
       return false
@@ -122,7 +132,7 @@ function App() {
       const nextFen = new Chess(fenInput).fen()
       setFen(nextFen)
       setFenInput(nextFen)
-      setEvaluation(null)
+      clearEvaluation()
       setError('')
     } catch {
       setError('That FEN is not a valid chess position.')
@@ -132,7 +142,7 @@ function App() {
   const resetBoard = () => {
     setFen(START_FEN)
     setFenInput(START_FEN)
-    setEvaluation(null)
+    clearEvaluation()
   }
 
   const whiteChance = evaluation
@@ -167,7 +177,7 @@ function App() {
           <div className="run-controls">
             <label className="select-wrap">
               <span>RUN</span>
-              <select value={selectedRun} onChange={(event) => { setRunChoice(event.target.value); setEvaluation(null) }} disabled={!runs.length}>
+              <select value={selectedRun} onChange={(event) => { setRunChoice(event.target.value); clearEvaluation() }} disabled={!runs.length}>
                 {!runs.length && <option value="">No runs found</option>}
                 {runs.map((run) => <option value={run.name} key={run.name}>{run.name}</option>)}
               </select>
@@ -179,7 +189,7 @@ function App() {
                 value={selectedCheckpoint}
                 onChange={(event) => {
                   setCheckpointChoice(event.target.value)
-                  setEvaluation(null)
+                  clearEvaluation()
                 }}
                 disabled={!checkpoints.length}
               >
