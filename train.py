@@ -182,6 +182,8 @@ def main():
     legal_val_masks = legal_masks_for(*val[:3])
 
     model = ChessNet(cfg.d, cfg.layers, cfg.heads).to(dev)
+    if dev == "cuda":
+        model.compile()  # in place, so checkpoint keys stay the same
     print(f"params: {sum(p.numel() for p in model.parameters())/1e6:.2f}M  device: {dev}")
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.wd, betas=(0.9, 0.95))
     step, ck = 0, f"{cfg.out}/last.pt"
